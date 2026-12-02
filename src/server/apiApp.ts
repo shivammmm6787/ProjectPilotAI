@@ -24,7 +24,12 @@ let lastUpstreamKeyError: { code: string; message: string; timestamp: string } |
 
 function sanitizeKey(raw?: string): string | null {
   if (!raw) return null;
-  const cleaned = raw.trim().replace(/^["']|["']$/g, '').trim();
+  let cleaned = raw.trim().replace(/^["']|["']$/g, '').trim();
+  cleaned = cleaned
+    .replace(/^(?:GEMINI_API_KEY|gemini_api|GEMINI_API|API_KEY|GOOGLE_API_KEY)\s*=\s*/i, '')
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .trim();
   if (!cleaned || PLACEHOLDER_KEYS.has(cleaned) || PLACEHOLDER_KEYS.has(cleaned.toUpperCase())) {
     return null;
   }
@@ -557,7 +562,19 @@ export function createApiApp(): Express {
 
   // Prevent express.json from hanging on Vercel when runtime pre-parses req.body
   app.use((req, _res, next) => {
-    if (req.body !== undefined && typeof req.body === 'object') {
+    if (typeof req.body === 'string') {
+      try {
+        req.body = JSON.parse(req.body);
+      } catch {
+        // Leave as string for downstream validation
+      }
+      (req as any)._body = true;
+    } else if (
+      req.body !== undefined &&
+      req.body !== null &&
+      typeof req.body === 'object' &&
+      !Buffer.isBuffer(req.body)
+    ) {
       (req as any)._body = true;
     }
     next();
@@ -607,6 +624,23 @@ export function createApiApp(): Express {
         });
       } catch (err: any) {
         const classified = classifyGeminiError(err);
+        // If primary model check hits 404/429/500/503, verify against fallback flash-lite model before failing
+        if ([404, 429, 500, 502, 503].includes(classified.httpStatus)) {
+          try {
+            await ai.models.get({ model: FALLBACK_GEMINI_MODEL });
+            lastUpstreamKeyError = null;
+            return res.json({
+              status: 'ok',
+              isConfigured: true,
+              isValid: true,
+              model: FALLBACK_GEMINI_MODEL,
+              sdk: '@google/genai',
+              message: `Google Gemini API (${FALLBACK_GEMINI_MODEL}) is configured and verified.`,
+            });
+          } catch {
+            // Fall through to classified primary error
+          }
+        }
         if (classified.keyIssue) {
           lastUpstreamKeyError = {
             code: classified.errorCode,
@@ -1047,6 +1081,16 @@ Format with clear markdown headings, concise bullet points, and high technical r
         keyIssue: classified.keyIssue,
       });
     }
+  });
+
+  // Global JSON error handler so Express never leaks raw HTML 500 responses
+  app.use((err: any, _req: any, res: any, _next: any) => {
+    console.error('Unhandled API middleware error:', err);
+    if (res.headersSent) return;
+    res.status(err?.status || 500).json({
+      error: err?.message || 'Internal API server error',
+      errorCode: 'INTERNAL_SERVER_ERROR',
+    });
   });
 
   return app;
