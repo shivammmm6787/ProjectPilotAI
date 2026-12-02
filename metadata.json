@@ -1,0 +1,6 @@
+{
+  "name": "ProjectPilot AI",
+  "description": "From Idea to Implementation — Your AI Project Mentor for Final-Year Projects",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
